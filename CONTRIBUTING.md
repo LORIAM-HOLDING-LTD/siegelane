@@ -71,5 +71,10 @@ https://siegelane.com/research under the author's own name. That page says how t
 
 ## Running a validator
 
-The public network has no validators yet. It begins when independent operators do. If you would
-run one of the first, write to us through https://siegelane.com/contact
+The public network runs on three validators, all operated by SiegeLane. It becomes what it is
+meant to be when independent operators join: organisations that answer for their own server and
+their own key, in other countries and under other owners. A validator is a small service (two
+processor cores and a few gigabytes of memory are plenty); the README says how to start one.
+Joining means a new manifest that two of the present validators and the newcomer sign.
+
+If you would run one, write to research@siegelane.com and say who would operate it and where.

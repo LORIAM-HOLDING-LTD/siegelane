@@ -26,7 +26,7 @@ import { canaryServe, canaryWatcher, KINDS, loadCanaries, newCanary, plantText, 
 import { auditPath, auditReport, checkHost, checkSsh, toCbom } from './audit.mjs';
 import { certificatesFromPem, parseCertificate } from './x509.mjs';
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.3.0';
 const SITE = 'https://siegelane.com';
 
 const out = (text = '') => process.stdout.write(`${text}\n`);
@@ -86,19 +86,31 @@ const cmdKey = async (argv) => {
 
 // ---- the network: init, issue, renew, revoke, verify ------------------------
 
+/** The first manifest of the public network (name "public"), shipped inside this package: src/public-network.json. */
+const publicNetwork = () => JSON.parse(readFileSync(new URL('./public-network.json', import.meta.url), 'utf8'));
+
 const trust = async (source, yes) => {
-  const doc = await client.fetchManifest(source);
+  const builtIn = source === 'public';
+  const doc = builtIn ? publicNetwork() : await client.fetchManifest(source);
   const m = doc.epoch === 1 ? verifyGenesis(doc) : loadManifest(doc);
   note(`Network "${m.name}", ${m.validators.length} validators, ${m.quorum} must agree on every certificate:`);
   for (const val of m.validators) note(`  ${val.name}  (${val.operator})  ${val.url}`);
   note(`Manifest fingerprint: ${m.hashHex}`);
-  if (!yes) {
+  // The public network's first manifest came with the software itself, so there is nothing more to compare it with.
+  if (!yes && !builtIn) {
     note('\nThis fingerprint is what you are trusting. Compare it with the one the network publishes,');
     note('then run the same command again with --yes.');
     return null;
   }
   client.trustNetwork(client.homeDir(), doc);
   note(`Trusted. Saved under ${client.homeDir()}`);
+  if (builtIn) {
+    // The network may have added or replaced validators since this version was published. Each step is checked
+    // against the one before it, starting from the manifest shipped here.
+    const done = await client.updateNetwork(client.homeDir()).catch(() => null);
+    if (done?.steps) note(`Moved forward ${done.steps} step(s) to epoch ${done.manifest.epoch}.`);
+    return done?.manifest ?? m;
+  }
   return m;
 };
 
@@ -107,7 +119,7 @@ const cmdInit = async (argv) => {
   mkdirSync(client.homeDir(), { recursive: true });
   ensureKey(keyPath(), v.name ?? 'default');
   if (v.network) await trust(v.network, v.yes);
-  else if (!existsSync(join(client.homeDir(), 'network.json'))) note('\nNo certificate network chosen yet. When you want certificates: slpq init --network <manifest file or validator address>');
+  else if (!existsSync(join(client.homeDir(), 'network.json'))) note('\nNo certificate network chosen yet. When you want certificates: slpq init --network public   (or the manifest file or a validator address of another network)');
   out('Ready.');
 };
 
@@ -600,8 +612,9 @@ const cmdCanary = async (argv) => {
 // ---- running a validator ----------------------------------------------------
 
 const cmdValidator = async (argv) => {
-  const { values: v, positionals: [sub] } = args(argv, { dir: { type: 'string' }, name: { type: 'string' }, operator: { type: 'string' }, url: { type: 'string' }, manifest: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, cert: { type: 'string' } });
+  const { values: v, positionals: [sub] } = args(argv, { dir: { type: 'string' }, name: { type: 'string' }, operator: { type: 'string' }, url: { type: 'string' }, manifest: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, cert: { type: 'string' }, 'behind-proxy': { type: 'boolean' }, 'limit-per-address': { type: 'string' }, 'limit-per-name': { type: 'string' }, 'limit-per-peer': { type: 'string' } });
   const dir = v.dir ?? join(client.homeDir(), 'validator');
+  const limit = (name) => (v[name] === undefined ? undefined : Number.isInteger(Number(v[name])) && Number(v[name]) > 0 ? Number(v[name]) : fail('usage', `--${name} takes a whole number above zero`));
   if (sub === 'init') {
     const name = v.name ?? fail('usage', 'slpq validator init --name <name> --operator "<organisation>" --url https://<address>');
     const identity = identityFromSeed(newSeed(), name);
@@ -614,6 +627,8 @@ const cmdValidator = async (argv) => {
   const manifestPath = v.manifest ?? join(dir, 'manifest.json');
   const readManifest = () => loadManifest(JSON.parse(readFileSync(manifestPath, 'utf8')));
   if (sub === 'serve') {
+    // the other validators of the network are counted apart from everyone else: they ask for every certificate they issue
+    const limits = { perAddress: limit('limit-per-address'), perName: limit('limit-per-name'), perPeer: limit('limit-per-peer') ?? 3000 };
     let manifest = readManifest();
     watchFile(manifestPath, { interval: 5000 }, () => {
       try {
@@ -623,9 +638,9 @@ const cmdValidator = async (argv) => {
         note(`[validator] new manifest ignored: ${e.message}`);
       }
     });
-    const node = await serveValidator({ identity: loadKey(join(dir, 'validator.key')), manifest: () => manifest, dataDir: join(dir, 'data') }, { port: Number(v.port ?? 8440), host: v.host ?? '127.0.0.1' });
+    const node = await serveValidator({ identity: loadKey(join(dir, 'validator.key')), manifest: () => manifest, dataDir: join(dir, 'data'), behindProxy: v['behind-proxy'] === true, limits }, { port: Number(v.port ?? 8440), host: v.host ?? '127.0.0.1' });
     out(`Validator ${node.validator.id} serving network "${manifest.name}" on ${v.host ?? '127.0.0.1'}:${node.port}`);
-    out('  Put it behind TLS (for example slpq proxy) at the address in the manifest.');
+    out(v['behind-proxy'] ? '  Counting requests by the address the proxy on this machine reports (X-Forwarded-For).' : '  Put it behind TLS at the address in the manifest, and add --behind-proxy so that requests are counted by their real address.');
     onStop(node.close);
     return forever();
   }
@@ -659,7 +674,7 @@ Free, open post-quantum tools. Hybrid by default: X25519 + ML-KEM-768 for
 encryption, Ed25519 + ML-DSA-65 for signatures, ML-DSA-65 for certificates.
 
 Certificates (SiegeLane Quantum Trust Network)
-  slpq init [--network <manifest>]     make your key, choose a network
+  slpq init [--network public]         make your key, choose a network
   slpq issue <domain>                  get a post-quantum certificate
   slpq renew                           renew what is close to expiry
   slpq revoke <domain>                 revoke a certificate
@@ -690,9 +705,9 @@ Know when someone is inside
 Every command takes --help. Most take --json. Docs: ${SITE}/quantum`;
 
 const USAGE = {
-  init: ['slpq init [--name NAME] [--network <manifest file or validator address>] [--yes]'],
+  init: ['slpq init [--name NAME] [--network public | <manifest file or validator address>] [--yes]', 'public: the SiegeLane Quantum Trust Network. Its first manifest ships with slpq, so there is no fingerprint to compare.'],
   key: ['slpq key new [--name NAME] [--out FILE]', 'slpq key show', 'slpq key public [--json]'],
-  network: ['slpq network show', 'slpq network trust <manifest file or validator address> [--yes]', 'slpq network update', 'slpq network bundle [--out FILE]', 'slpq network create --name NAME --validator entry.json ... [--quorum N] [--previous manifest.json] [--out manifest.json]', 'slpq network sign --manifest manifest.json --dir <validator folder>'],
+  network: ['slpq network show', 'slpq network trust public | <manifest file or validator address> [--yes]', 'slpq network update', 'slpq network bundle [--out FILE]', 'slpq network create --name NAME --validator entry.json ... [--quorum N] [--previous manifest.json] [--out manifest.json]', 'slpq network sign --manifest manifest.json --dir <validator folder>'],
   issue: ['slpq issue <domain> [more domains]              answer the proof on port 80 myself', 'slpq issue <domain> --webroot /var/www/html     put the proof in a folder a web server already serves', 'slpq issue <domain> --dns                      prove with a DNS TXT record', 'Options: --port N  --days N  --validator NAME'],
   renew: ['slpq renew [domain] [--force] [--within DAYS] [--hook "command to run after a renewal"]'],
   revoke: ['slpq revoke <domain>'],
@@ -712,7 +727,7 @@ const USAGE = {
   mesh: ['slpq mesh run <config.json>', 'slpq mesh kubernetes        print a sidecar container for a pod'],
   canary: ['slpq canary new <name> [--kind link|key|agent] [--base https://<your listener>]     make a canary and print what to plant', 'slpq canary list | show <name> | rm <name>', 'slpq canary alert <address> [more] | --none     where hits are posted, as signed webhooks', 'slpq canary serve [--port 8460] [--host 127.0.0.1] [--behind-proxy] [--key FILE]', 'slpq canary hits [--last N] [--json]            exit code 2 when the log was altered', 'Folder: --dir DIR (or SLPQ_CANARY), by default the canary folder beside your key'],
   drop: ['slpq drop serve [--dir DIR] [--port 8450] [--host 127.0.0.1] [--max-mb 2048] [--behind-proxy]', 'slpq drop send <file> --relay <address> [--to <public key>]... [--hours 24] [--downloads 1]', 'slpq drop receive <link> [--out DIR] [--key FILE]'],
-  validator: ['slpq validator init --name NAME --operator "<organisation>" --url https://<address> [--dir DIR]', 'slpq validator serve [--dir DIR] [--manifest FILE] [--port 8440] [--host 127.0.0.1]', 'slpq validator revoke --cert <certificate file> [--dir DIR]'],
+  validator: ['slpq validator init --name NAME --operator "<organisation>" --url https://<address> [--dir DIR]', 'slpq validator serve [--dir DIR] [--manifest FILE] [--port 8440] [--host 127.0.0.1] [--behind-proxy]', 'Limits:  --limit-per-address 60 (requests an hour)  --limit-per-name 20 (certificates a day)  --limit-per-peer 3000 (requests an hour from another validator)','slpq validator revoke --cert <certificate file> [--dir DIR]'],
   devnet: ['slpq devnet [--dir DIR] [--count 3] [--challenge-port 5002]      a whole test network on this machine'],
 };
 

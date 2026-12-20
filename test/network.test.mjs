@@ -8,7 +8,7 @@ import { identityFromSeed, newSeed } from '../src/keys.mjs';
 import { MerkleLog, leafHash, verifyConsistency, verifyInclusion } from '../src/log.mjs';
 import { canonical, hex, utf8 } from '../src/bytes.mjs';
 import { attestationExtension, attest, buildManifest, isPublicName, loadManifest, signManifest, validatorEntry, verifyGenesis, verifyNetworkCertificate, verifyUpdate, trustBundle } from '../src/network.mjs';
-import { validatorRootCertificate } from '../src/validator.mjs';
+import { serveValidator, validatorRootCertificate } from '../src/validator.mjs';
 import { startDevNetwork } from '../src/devnet.mjs';
 import { isPublicAddress } from '../src/validate.mjs';
 import * as client from '../src/client.mjs';
@@ -233,4 +233,41 @@ test('logs: every issuance is in the public log of each attesting validator', as
   assert.equal(info.network, 'devnet');
   const manifest = await client.fetchManifest(net.manifest.validators[2].url);
   assert.equal(loadManifest(manifest).hashHex, net.manifest.hashHex);
+});
+
+test('the public network: the manifest shipped with the toolkit is a first manifest signed by every validator in it', () => {
+  const m = verifyGenesis(JSON.parse(readFileSync(new URL('../src/public-network.json', import.meta.url), 'utf8')));
+  assert.equal(m.name, 'siegelane');
+  // the fingerprint the website publishes (siegelane.com/quantum/network)
+  assert.equal(m.hashHex, 'c874fb005f6b75fdca89c59760e1d8b1581951e76788557d8a2aec34c96734cd');
+  assert.deepEqual([m.quorum, m.validators.length, m.maxDays], [2, 3, 30]);
+  assert.ok(m.validators.every((v) => /^https:\/\/[a-z]+\.qtn\.siegelane\.com$/.test(v.url)));
+});
+
+test('behind a proxy a validator counts requests by the address the proxy reports; other validators have a limit of their own', async () => {
+  const post = (url, forwarded) => fetch(`${url}/v1/revoke`, { method: 'POST', headers: { 'content-type': 'application/json', ...(forwarded ? { 'x-forwarded-for': forwarded } : {}) }, body: '{}' }).then((r) => r.status);
+  const options = { identity: net.identities[0], manifest: () => net.manifest, dataDir: null, limits: { perAddress: 2, perPeer: 4 }, resolveHost: async () => [{ address: '203.0.113.9', family: 4 }] };
+  const proxied = await serveValidator({ ...options, behindProxy: true }, { port: 0 });
+  const direct = await serveValidator(options, { port: 0 });
+  try {
+    const p = `http://127.0.0.1:${proxied.port}`;
+    // two requests an hour for one address, and another address is not held up by the first
+    assert.notEqual(await post(p, '198.51.100.7'), 429);
+    assert.notEqual(await post(p, '198.51.100.7'), 429);
+    assert.equal(await post(p, '198.51.100.7'), 429);
+    assert.notEqual(await post(p, '198.51.100.8'), 429);
+    // only the last address counts: the one the proxy itself wrote
+    assert.equal(await post(p, '198.51.100.8, 198.51.100.7'), 429);
+    // another validator of the manifest (203.0.113.9, says the stand-in resolver) has the peers' limit
+    for (let i = 0; i < 4; i++) assert.notEqual(await post(p, '203.0.113.9'), 429);
+    assert.equal(await post(p, '203.0.113.9'), 429);
+    // without behindProxy the header is not believed: every request is the one address that connected
+    const d = `http://127.0.0.1:${direct.port}`;
+    assert.notEqual(await post(d, '198.51.100.1'), 429);
+    assert.notEqual(await post(d, '198.51.100.2'), 429);
+    assert.equal(await post(d, '198.51.100.3'), 429);
+  } finally {
+    await proxied.close();
+    await direct.close();
+  }
 });

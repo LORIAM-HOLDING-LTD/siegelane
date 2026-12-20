@@ -10,6 +10,8 @@
 //   revoke  - accept a revocation signed by the certificate's own key (or by
 //             the issuing validator) and answer status questions
 import http from 'node:http';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { b64u, canonical, fail, hex, sha256, SlpqError, unb64u, utf8 } from './bytes.mjs';
@@ -36,7 +38,11 @@ const limiter = (limit, windowMs) => {
   };
 };
 
-export const validatorRootCertificate = (identity, { name, operator }) => rootCertificate({ commonName: `SiegeLane Quantum Trust validator ${name}`, organization: operator, mldsa: identity.mldsa });
+/** An address as text, with an IPv4 address written the IPv4 way (::ffff:192.0.2.1 is 192.0.2.1). */
+const plainAddress = (a) => String(a ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '');
+const isLoopback = (a) => a === '::1' || a.startsWith('127.');
+
+export const validatorRootCertificate =(identity, { name, operator }) => rootCertificate({ commonName: `SiegeLane Quantum Trust validator ${name}`, organization: operator, mldsa: identity.mldsa });
 
 /**
  * @param {object} o
@@ -45,8 +51,13 @@ export const validatorRootCertificate = (identity, { name, operator }) => rootCe
  * @param {string|null} o.dataDir     where the log and revocations are kept (null: memory only)
  * @param {object} [o.validation]     options for domain validation (tests point this at local servers)
  * @param {Function} [o.allowName]    which names may be certified (default: public DNS names)
+ * @param {boolean} [o.behindProxy]   a reverse proxy on this machine terminates TLS: count requests by the address
+ *                                    it reports (the last one in X-Forwarded-For), not by the proxy's own
+ * @param {object} [o.limits]         perAddress (requests an hour from one address, default 60), perName
+ *                                    (certificates a day for one name, default 20), perPeer (requests an hour from
+ *                                    another validator of the manifest; unset: validators are counted like anyone)
  */
-export const createValidator = ({ identity, manifest, dataDir = null, validation = {}, allowName = isPublicName, limits = {}, fetchImpl = fetch, clock = () => new Date() }) => {
+export const createValidator = ({ identity, manifest, dataDir = null, validation = {}, allowName = isPublicName, limits = {}, behindProxy = false, resolveHost = lookup, fetchImpl = fetch, clock = () => new Date() }) => {
   const id = validatorId(identity.mldsa.publicKey);
   const current = () => {
     const m = typeof manifest === 'function' ? manifest() : manifest;
@@ -68,6 +79,34 @@ export const createValidator = ({ identity, manifest, dataDir = null, validation
   }
   const perAddress = limiter(limits.perAddress ?? 60, 3600e3);
   const perName = limiter(limits.perName ?? 20, 86400e3);
+  const perPeer = limits.perPeer ? limiter(limits.perPeer, 3600e3) : null;
+
+  // Who is asking. Behind a proxy on this machine the socket's peer is the proxy, and the client is the last
+  // address the proxy wrote; a header from anywhere else is never believed.
+  const clientAddress = (req) => {
+    const peer = plainAddress(req.socket.remoteAddress) || 'unknown';
+    if (!behindProxy || !isLoopback(peer)) return peer;
+    const last = plainAddress(String(req.headers['x-forwarded-for'] ?? '').split(',').pop().trim());
+    return isIP(last) ? last : peer;
+  };
+  // The other validators ask this one to attest every certificate they issue, so they get a limit of their own.
+  // Their addresses are what the names in the manifest resolve to, looked up every ten minutes. A wrong answer
+  // there moves a rate limit and nothing else: every request is still checked in full.
+  let peers = { at: 0, addresses: new Set() };
+  const isPeer = async (address) => {
+    if (Date.now() - peers.at > 600e3) {
+      const addresses = new Set();
+      await Promise.allSettled(
+        current()
+          .validators.filter((v) => v.id !== id)
+          .map(async (v) => {
+            for (const a of await resolveHost(new URL(v.url).hostname, { all: true })) addresses.add(plainAddress(a.address));
+          }),
+      );
+      peers = { at: Date.now(), addresses };
+    }
+    return peers.addresses.has(address);
+  };
 
   const record = (entry) => log.append({ ...entry, time: clock().toISOString() });
   const sign = (context, body) => ({ ...body, validator: id, sig: b64u(mldsaSign(identity.mldsa.secretKey, context, utf8(canonical({ ...body, validator: id })))) });
@@ -209,8 +248,9 @@ export const createValidator = ({ identity, manifest, dataDir = null, validation
       if (!route) return send(404, { error: { code: 'not_found', message: 'No such address' } });
       let body = {};
       if (req.method === 'POST') {
-        const address = req.socket.remoteAddress ?? 'unknown';
-        if (!perAddress(address)) fail('rate_limited', 'Too many requests from this address; try again in an hour');
+        const address = clientAddress(req);
+        const allowed = perPeer && (await isPeer(address)) ? perPeer(address) : perAddress(address);
+        if (!allowed) fail('rate_limited', 'Too many requests from this address; try again in an hour');
         const chunks = [];
         let size = 0;
         for await (const chunk of req) {

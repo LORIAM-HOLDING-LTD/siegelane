@@ -61,7 +61,7 @@ export const trustNetwork = (home, manifestInput) => {
 /** Every manifest you trust, newest first. */
 export const trustedManifests = (home) => {
   const pointer = join(home, 'network.json');
-  if (!existsSync(pointer)) fail('no_network', 'No network chosen yet. Run: slpq init --network <manifest file or validator address>');
+  if (!existsSync(pointer)) fail('no_network', 'No network chosen yet. Run: slpq init --network public   (or give the manifest file or a validator address of another network)');
   const { current } = readJson(pointer);
   const all = readdirSync(join(home, 'manifests')).map((f) => loadManifest(readJson(join(home, 'manifests', f))));
   const first = all.find((m) => m.hashHex === current) ?? fail('no_network', 'The chosen network manifest is missing');

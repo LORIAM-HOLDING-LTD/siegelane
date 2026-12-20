@@ -20,10 +20,12 @@ Read this first.
 - **Works and is tested:** everything described below. The test suite starts a real validator
   network, issues and revokes certificates, and runs every tool end to end. Certificates and
   the proxy have been verified with an independent OpenSSL 3.5 and curl.
-- **No public network yet:** the software is published, on npm and with its source at
-  https://github.com/LORIAM-HOLDING-LTD/siegelane, but the public network has no validators
-  running. Until it has, `slpq issue` needs a network you run yourself (`slpq devnet` starts
-  one on your machine in a second). Every other tool works on its own today.
+- **The public network is running, and is young:** three validators, in Nuremberg, Helsinki
+  and Singapore, and two of them must agree on every certificate. `slpq init --network public`
+  chooses it. All three are run by SiegeLane today, so for now the network shows the mechanism
+  and not yet independence: that comes with validators run by others, and we invite them
+  (CONTRIBUTING.md). You can also run a network of your own (`slpq devnet` starts one on your
+  machine in a second). Every other tool works on its own.
 - **Not yet audited:** the cryptography is the standardized kind, taken from an established
   open library and from OpenSSL. We invented no algorithm. The code around it has not had an
   independent security review. Do not depend on it in production until it has.
@@ -75,11 +77,18 @@ One 32-byte seed is your identity. Every key is derived from it. `slpq init` cre
 
 ## Certificates
 
-    slpq init --network <manifest file or validator address>
+    slpq init --network public
     slpq issue example.com
     slpq verify example.com
     slpq renew
     slpq revoke example.com
+
+`public` is the SiegeLane Quantum Trust Network. Its first manifest ships inside this package
+(`src/public-network.json`, fingerprint
+`c874fb005f6b75fdca89c59760e1d8b1581951e76788557d8a2aec34c96734cd`), and later ones are accepted
+only when the validators of the one before signed them. For any other network give its
+manifest file or the address of one of its validators, and compare the fingerprint it shows
+with the one that network publishes.
 
 A network is described by a manifest: the signed list of its validators and the number that
 must agree, always more than half. To issue, each validator independently confirms that you
@@ -108,11 +117,19 @@ machine. It is the quickest way to see issuance, logs and revocation work.
 ### Running a validator
 
     slpq validator init --name north --operator "Example Foundation" --url https://qtn.example.org
-    slpq validator serve
+    slpq validator serve --behind-proxy
 
 A validator is a small HTTP service with one key and an append-only log. Put it behind TLS.
 It only ever contacts public addresses, holds to the address it resolved, and reads at most a
 kilobyte, so it cannot be turned against a private network.
+
+It listens on 127.0.0.1:8440. With `--behind-proxy` it counts requests by the address the
+proxy on the same machine reports (the last one in `X-Forwarded-For`); without it, every
+request behind a proxy would count as one address. A header from any other machine is never
+believed. One address may send 60 requests an hour and one name may be certified 20 times a
+day (`--limit-per-address`, `--limit-per-name`). The other validators of the manifest ask for
+every certificate they issue, so they have a limit of their own (`--limit-per-peer`, 3000 an
+hour).
 
 ## The tools
 
