@@ -247,6 +247,10 @@ for what you have installed.
 
 How to report a vulnerability is in `SECURITY.md`. Please do not open a public issue for one.
 
+## Contributing
+
+`CONTRIBUTING.md` says how to build and test the toolkit and what a change needs.
+
 ## License
 
 Apache License 2.0. See `LICENSE` and `NOTICE`.
