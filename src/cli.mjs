@@ -25,7 +25,7 @@ import { dropReceive, dropSend, dropServe } from './drop.mjs';
 import { auditPath, auditReport, checkHost, checkSsh, toCbom } from './audit.mjs';
 import { certificatesFromPem, parseCertificate } from './x509.mjs';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 const SITE = 'https://siegelane.com';
 
 const out = (text = '') => process.stdout.write(`${text}\n`);

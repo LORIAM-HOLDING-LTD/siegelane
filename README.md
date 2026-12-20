@@ -236,6 +236,13 @@ The two Let's Encrypt tests need an ACME test server and are skipped without one
     docker run -d -e PEBBLE_VA_ALWAYS_VALID=1 -p 127.0.0.1:14000:14000 ghcr.io/letsencrypt/pebble
     SLPQ_ACME_TEST_DIRECTORY=https://127.0.0.1:14000/dir node --test
 
+## Releases
+
+From 0.1.1 on, a version on npm is built and published by GitHub Actions from a tag in this
+repository, without a token (`.github/workflows/release.yml`). npm records the commit and the
+run that built it and shows them on the package page. `npm audit signatures` checks that record
+for what you have installed.
+
 ## Security
 
 How to report a vulnerability is in `SECURITY.md`. Please do not open a public issue for one.

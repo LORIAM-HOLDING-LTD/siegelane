@@ -1,0 +1,38 @@
+name: release
+
+# Pushing the tag v<version> publishes that version to npm.
+# npm trusts this workflow in this repository (trusted publishing over OpenID Connect): there is
+# no token anywhere, and npm records which commit and which run built the package.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: test, then publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: the tag is the version in package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: node --version && npm --version
+      - run: npm ci
+      - run: node --test --test-timeout=90000
+      - run: npm publish --access public

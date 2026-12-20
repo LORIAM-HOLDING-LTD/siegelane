@@ -1,6 +1,6 @@
 {
   "name": "siegelane",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "SiegeLane Post-Quantum (the slpq command): free post-quantum certificates, signing, encryption, tunnels and proxy in one command",
   "homepage": "https://siegelane.com/quantum",
   "repository": {
