@@ -1,0 +1,5 @@
+slpq - SiegeLane Post-Quantum
+Copyright 2026 SiegeLane
+
+This product includes @noble/post-quantum, @noble/curves and @noble/hashes
+(MIT License, Copyright (c) Paul Miller).

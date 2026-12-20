@@ -1,0 +1,78 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --version
+      - run: npm ci
+      - run: node --test --test-timeout=90000
+
+  acme:
+    name: Let's Encrypt tests against a local ACME server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      pebble:
+        image: ghcr.io/letsencrypt/pebble
+        env:
+          PEBBLE_VA_ALWAYS_VALID: '1'
+        ports:
+          - 14000:14000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --test --test-timeout=90000 test/acme.test.mjs
+        env:
+          SLPQ_ACME_TEST_DIRECTORY: https://127.0.0.1:14000/dir
+
+  package:
+    name: the packed release installs and runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - run: npm pack
+      - name: install the tarball into an empty folder and run it
+        run: |
+          mkdir "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try"
+          npm init -y > /dev/null
+          npm install "$GITHUB_WORKSPACE"/siegelane-*.tgz
+          npx slpq version
+          node --input-type=module -e "import { identity, sign, verify } from 'siegelane'; const me = identity.create('ci'); verify(Buffer.from('x'), sign(Buffer.from('x'), me), [me.public]); console.log('library ok');"

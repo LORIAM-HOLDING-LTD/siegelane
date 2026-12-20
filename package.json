@@ -1,0 +1,68 @@
+{
+  "name": "siegelane",
+  "version": "0.1.0",
+  "description": "SiegeLane Post-Quantum (the slpq command): free post-quantum certificates, signing, encryption, tunnels and proxy in one command",
+  "homepage": "https://siegelane.com/quantum",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LORIAM-HOLDING-LTD/siegelane.git"
+  },
+  "bugs": {
+    "url": "https://github.com/LORIAM-HOLDING-LTD/siegelane/issues"
+  },
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "slpq": "bin/slpq.mjs",
+    "siegelane": "bin/slpq.mjs",
+    "slproxy": "bin/slproxy.mjs",
+    "sltunnel": "bin/sltunnel.mjs",
+    "slbackup": "bin/slbackup.mjs",
+    "slsign": "bin/slsign.mjs",
+    "slvault": "bin/slvault.mjs",
+    "slwebhook": "bin/slwebhook.mjs",
+    "slmesh": "bin/slmesh.mjs",
+    "sldrop": "bin/sldrop.mjs",
+    "slaudit": "bin/slaudit.mjs",
+    "slidentity": "bin/slidentity.mjs",
+    "slcheck": "bin/slcheck.mjs"
+  },
+  "main": "src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./webhook": "./src/webhook.mjs",
+    "./sign": "./src/sign.mjs",
+    "./envelope": "./src/envelope.mjs",
+    "./network": "./src/network.mjs",
+    "./client": "./src/client.mjs",
+    "./x509": "./src/x509.mjs",
+    "./keys": "./src/keys.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.8.0"
+  },
+  "keywords": [
+    "post-quantum",
+    "ml-kem",
+    "ml-dsa",
+    "fips-203",
+    "fips-204",
+    "certificates",
+    "tls",
+    "siegelane"
+  ]
+}
