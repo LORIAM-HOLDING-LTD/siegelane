@@ -57,6 +57,18 @@ export const checkHost = async (host, { port = 443, address, legacy = true } = {
         result.grade = 'tls12';
       } catch (e) {
         result.error = e.code ?? e.message;
+        // An old TLS 1.2 server, without the secure renegotiation extension of RFC 5746. OpenSSL 3 refuses it unless
+        // told otherwise, while browsers still connect: look at it as they do, and report what it is.
+        if (e.code === 'ERR_SSL_UNSAFE_LEGACY_RENEGOTIATION_DISABLED') {
+          try {
+            seen = await handshake({ ...target, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2', legacyServer: true });
+            result.grade = 'tls12';
+            result.secureRenegotiation = false;
+            delete result.error;
+          } catch {
+            // Still no handshake: the first error stands.
+          }
+        }
       }
     }
   }
@@ -82,6 +94,7 @@ export const checkHost = async (host, { port = 443, address, legacy = true } = {
     if (result.postQuantumKeyExchange) add('ok', 'Key exchange is post-quantum (hybrid ML-KEM)', null);
     else add('migrate', 'Key exchange is classical: recorded traffic can be decrypted once quantum computers arrive', 'Enable the X25519MLKEM768 group: nginx and HAProxy on OpenSSL 3.5+, Caddy 2.10+, or put `slpq proxy` in front.');
     if (result.grade === 'tls12') add('fix-now', 'Only TLS 1.2 is offered', 'Enable TLS 1.3; post-quantum key exchange needs it.');
+    if (result.secureRenegotiation === false) add('fix-now', 'The server does not support secure renegotiation (RFC 5746, published in 2010)', 'Update the TLS software in front of this host. Clients built on OpenSSL 3 refuse to connect to it unless told otherwise.');
     if (result.certificate?.weak) add('fix-now', `Weak certificate key (${result.certificate.key})`, 'Replace it with a 2048-bit or larger RSA key, or ECDSA P-256.');
     if (result.certificate && !result.certificate.postQuantum) add('info', `Certificate is classical (${result.certificate.key}); no browser accepts post-quantum certificates yet`, 'Nothing to do for browsers today. For API and service clients you control, add an ML-DSA certificate (slpq issue).');
     if (result.postQuantumCertificate) add('ok', 'Certificate is post-quantum (ML-DSA-65)', null);

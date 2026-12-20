@@ -26,7 +26,7 @@ import { canaryServe, canaryWatcher, KINDS, loadCanaries, newCanary, plantText, 
 import { auditPath, auditReport, checkHost, checkSsh, toCbom } from './audit.mjs';
 import { certificatesFromPem, parseCertificate } from './x509.mjs';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';
 const SITE = 'https://siegelane.com';
 
 const out = (text = '') => process.stdout.write(`${text}\n`);

@@ -1,6 +1,7 @@
 // TLS helpers shared by proxy, tunnel, mesh, check and audit.
 import net from 'node:net';
 import tls from 'node:tls';
+import { constants } from 'node:crypto';
 import { fail } from './bytes.mjs';
 
 /** TLS 1.3 key exchange groups that include ML-KEM (FIPS 203), by their IANA numbers. */
@@ -114,10 +115,12 @@ const groupOf = (key) => key?.name ?? null;
 /**
  * One TLS 1.3 handshake offering exactly the given groups; resolves with what was agreed or rejects.
  * `classicalGroup` is the agreed group when it is a classical one, and null when a post-quantum group was agreed.
+ * `legacyServer` also accepts a server without secure renegotiation (RFC 5746), which OpenSSL 3 refuses by default;
+ * it is for looking at a server, never for sending it anything.
  */
-export const handshake = ({ host, port = 443, servername, groups, minVersion = 'TLSv1.3', maxVersion, timeout = 8000, sigalgs }) =>
+export const handshake = ({ host, port = 443, servername, groups, minVersion = 'TLSv1.3', maxVersion, timeout = 8000, sigalgs, legacyServer = false }) =>
   new Promise((resolve, reject) => {
-    const socket = tls.connect({ host, port, servername: servername ?? (net.isIP(host) ? undefined : host), rejectUnauthorized: false, minVersion, maxVersion, timeout, ...(groups ? { ecdhCurve: groups } : {}), ...(sigalgs ? { sigalgs } : {}) }, () => {
+    const socket = tls.connect({ host, port, servername: servername ?? (net.isIP(host) ? undefined : host), rejectUnauthorized: false, minVersion, maxVersion, timeout, ...(groups ? { ecdhCurve: groups } : {}), ...(sigalgs ? { sigalgs } : {}), ...(legacyServer ? { secureOptions: constants.SSL_OP_LEGACY_SERVER_CONNECT } : {}) }, () => {
       const peer = socket.getPeerCertificate(true);
       const key = socket.getEphemeralKeyInfo();
       const result = { protocol: socket.getProtocol(), cipher: socket.getCipher()?.name, group: groupOf(key), classicalGroup: PQ_NAMES.has(key?.name) ? null : (key?.name ?? null), certificate: peer?.raw ?? null, authorized: socket.authorized, authorizationError: socket.authorizationError ? String(socket.authorizationError) : null };
