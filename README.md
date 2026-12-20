@@ -1,7 +1,8 @@
 # siegelane
 
-SiegeLane Post-Quantum, the `slpq` command: free certificates from a network of independent validators, and ten
-tools that put post-quantum encryption in front of what you already run.
+SiegeLane Post-Quantum, the `slpq` command: free certificates from a network of independent validators, ten tools
+that put post-quantum encryption in front of what you already run, and tripwires that tell you when someone is
+inside.
 
 One package, one command, no service to sign up for. Everything runs on your own machines.
 
@@ -51,6 +52,7 @@ post-quantum TLS. Nothing else to install.
 | `slpq vault` | `slvault` | Secrets in a file that is safe to commit |
 | `slpq drop` | `sldrop` | File sharing where the relay sees only ciphertext |
 | `slpq identity`, `slpq ca` | `slidentity` | Your own authority; identities for servers and AI agents |
+| `slpq canary` | `slcanary` | Tripwires that tell you when an intruder, or an intruder's AI agent, is inside |
 
 Every command takes `--help`. Most take `--json`.
 
@@ -213,6 +215,29 @@ AI agent.
 Reads only. Reports where RSA, elliptic curves, Diffie-Hellman, MD5, SHA-1, DES and RC4 are
 used, what is already post-quantum, and writes a CycloneDX cryptographic bill of materials.
 
+### SLCanary
+
+    slcanary new wiki-admin-page --base https://files.example.com
+    slcanary new env-file --kind key
+    slcanary new repo-readme --kind agent
+    slcanary alert https://ops.example.com/hooks/canary
+    slcanary serve
+    slcanary hits
+
+A canary is something nobody has a reason to touch, so that any touch is a signal. Three kinds:
+a `link` nobody should request, a decoy `key` nobody should present, and an `agent` canary: a
+short note that asks an automated agent to request an address with the name of its model filled
+in. A person does not act on such a note. A machine sent to read everything may.
+
+The listener answers every request with the same 404, canary or not. Hits go to a log in which
+each line carries the hash of the line before it (`slcanary hits` exits with 2 when a line was
+changed or removed), and to your own address as a signed webhook that `slpq webhook verify`
+checks. `slpq proxy serve --canary` also watches the requests to your real application, where
+a stolen decoy key shows up when someone tries it.
+
+It detects; it does not block. Plant agent canaries only where no legitimate assistant reads:
+internal pages, private repositories, configuration. Nothing is sent to us.
+
 ## As a library
 
 ```js
@@ -225,7 +250,7 @@ verify(payload, signature, [me.public]);
 
 Everything the command line does is exported: `keys`, `x509`, `envelope`, `signing`,
 `webhook`, `vault`, `authority`, `network`, `client`, `validator`, `log`, `tunnel`, `mesh`,
-`proxy`, `drop`, `audit`.
+`proxy`, `drop`, `audit`, `canary`.
 
 ## Tests
 

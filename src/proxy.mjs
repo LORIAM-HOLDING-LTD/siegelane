@@ -42,7 +42,7 @@ const parseUpstream = (text) => {
  * domain served: normally one browser-trusted certificate and one post-quantum
  * one. TLS gives each client the kind it can verify.
  */
-export const startProxy = async ({ routes, certificates, listen = '0.0.0.0:443', httpListen = '0.0.0.0:80', admin = null, requirePostQuantum = false, allowTls12 = false, challenges = new Map(), onEvent = () => {} }) => {
+export const startProxy = async ({ routes, certificates, listen = '0.0.0.0:443', httpListen = '0.0.0.0:80', admin = null, requirePostQuantum = false, allowTls12 = false, challenges = new Map(), inspect = null, onEvent = () => {} }) => {
   if (!routes?.length) fail('bad_config', 'The proxy needs at least one --domain and --upstream');
   const table = new Map(routes.map((r) => [r.domain.toLowerCase(), { domain: r.domain.toLowerCase(), upstream: parseUpstream(r.upstream) }]));
   const routeFor = (host) => table.get(host) ?? table.get('*') ?? null;
@@ -85,10 +85,22 @@ export const startProxy = async ({ routes, certificates, listen = '0.0.0.0:443',
 
   const hostOf = (req) => String(req.headers[':authority'] ?? req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
 
+  // `inspect` sees the address and headers of every request before it is passed on (SLCanary uses it to notice a
+  // decoy credential tried on the real application). It only looks: it cannot change or stop a request.
+  const look = (req) => {
+    if (!inspect) return;
+    try {
+      inspect({ method: req.method, url: req.url, headers: req.headers, address: clientAddress(req.socket), via: 'proxy' });
+    } catch {
+      // A watcher that fails must not take the site down with it.
+    }
+  };
+
   const onRequest = (req, res) => {
     const host = hostOf(req);
     const route = routeFor(host);
     const pq = wasPostQuantum(req.socket);
+    look(req);
     stats.requests.total += 1;
     stats.requests[pq ? 'postQuantum' : 'classical'] += 1;
     if (!route) {
@@ -120,6 +132,7 @@ export const startProxy = async ({ routes, certificates, listen = '0.0.0.0:443',
 
   const onUpgrade = (req, socket, head) => {
     const host = hostOf(req);
+    look(req);
     const route = routeFor(host);
     if (!route || route.upstream.secure) return socket.destroy();
     const pq = wasPostQuantum(socket);

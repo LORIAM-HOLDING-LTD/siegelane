@@ -1,6 +1,6 @@
 {
   "name": "siegelane",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "SiegeLane Post-Quantum (the slpq command): free post-quantum certificates, signing, encryption, tunnels and proxy in one command",
   "homepage": "https://siegelane.com/quantum",
   "repository": {
@@ -25,7 +25,8 @@
     "sldrop": "bin/sldrop.mjs",
     "slaudit": "bin/slaudit.mjs",
     "slidentity": "bin/slidentity.mjs",
-    "slcheck": "bin/slcheck.mjs"
+    "slcheck": "bin/slcheck.mjs",
+    "slcanary": "bin/slcanary.mjs"
   },
   "main": "src/index.mjs",
   "exports": {
@@ -63,6 +64,8 @@
     "fips-204",
     "certificates",
     "tls",
+    "canary",
+    "honeytoken",
     "siegelane"
   ]
 }

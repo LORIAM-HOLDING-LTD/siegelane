@@ -1,6 +1,6 @@
 // The slpq command line. Each tool is also reachable under its own name
 // (slproxy, sltunnel, slbackup, slsign, slvault, slwebhook, slmesh, sldrop,
-// slaudit, slidentity, slcheck), which is the same as `slpq <tool>`.
+// slaudit, slidentity, slcheck, slcanary), which is the same as `slpq <tool>`.
 import { spawn } from 'node:child_process';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, watchFile, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -22,10 +22,11 @@ import { kubernetesSidecar, startMesh } from './mesh.mjs';
 import { serveProxy } from './proxy.mjs';
 import { LETS_ENCRYPT, LETS_ENCRYPT_STAGING } from './acme.mjs';
 import { dropReceive, dropSend, dropServe } from './drop.mjs';
+import { canaryServe, canaryWatcher, KINDS, loadCanaries, newCanary, plantText, readHits, removeCanary, setAlerts } from './canary.mjs';
 import { auditPath, auditReport, checkHost, checkSsh, toCbom } from './audit.mjs';
 import { certificatesFromPem, parseCertificate } from './x509.mjs';
 
-export const VERSION = '0.1.1';
+export const VERSION = '0.2.0';
 const SITE = 'https://siegelane.com';
 
 const out = (text = '') => process.stdout.write(`${text}\n`);
@@ -458,6 +459,7 @@ const cmdProxy = async (argv) => {
     domain: { type: 'string', multiple: true }, upstream: { type: 'string', multiple: true }, listen: { type: 'string' }, http: { type: 'string' }, admin: { type: 'string' }, state: { type: 'string' },
     'require-pq': { type: 'boolean' }, 'allow-tls12': { type: 'boolean' }, acme: { type: 'boolean' }, staging: { type: 'boolean' }, email: { type: 'string' }, 'agree-tos': { type: 'boolean' },
     cert: { type: 'string' }, key: { type: 'string' }, 'pq-network': { type: 'boolean' }, 'pq-cert': { type: 'string' }, 'pq-key': { type: 'string' }, 'no-pq-cert': { type: 'boolean' },
+    canary: { type: 'boolean' }, 'canary-dir': { type: 'string' }, 'canary-key': { type: 'string' },
   });
   if (sub !== 'serve') fail('usage', 'slpq proxy serve --domain example.com --upstream localhost:3000 [--acme --agree-tos --email you@example.com] [--pq-network] [--require-pq]');
   const domains = v.domain ?? fail('usage', 'Name the site with --domain');
@@ -467,9 +469,12 @@ const cmdProxy = async (argv) => {
   const routes = domains.map((domain, i) => ({ domain, upstream: upstreams[upstreams.length === 1 ? 0 : i] }));
   const classical = v.cert ? { cert: v.cert, key: v.key ?? fail('usage', '--cert needs --key') } : v.acme ? 'acme' : 'self';
   const postQuantum = v['no-pq-cert'] ? 'none' : v['pq-cert'] ? { cert: v['pq-cert'], key: v['pq-key'] ?? fail('usage', '--pq-cert needs --pq-key') } : v['pq-network'] ? 'network' : 'self';
+  // With --canary the proxy also watches for your canaries in the requests it passes on.
+  const watcher = v.canary || v['canary-dir'] ? canaryWatch(canaryDir(v['canary-dir']), v['canary-key'], 'proxy') : null;
   const proxy = await serveProxy({
     stateDir: v.state ?? join(client.homeDir(), 'proxy'), home: client.homeDir(), routes, classical, postQuantum, email: v.email, acmeDirectory: v.staging ? LETS_ENCRYPT_STAGING : LETS_ENCRYPT,
     listen: v.listen ?? '0.0.0.0:443', httpListen: v.http === 'off' ? null : v.http ?? '0.0.0.0:80', admin: v.admin === 'off' ? null : v.admin ?? '127.0.0.1:9440', requirePostQuantum: v['require-pq'], allowTls12: v['allow-tls12'],
+    inspect: watcher?.check,
     onEvent: (e) => note(`[proxy] ${e.type}${e.kind ? ` ${e.kind}` : ''}${e.domains ? ` ${e.domains.join(', ')}` : ''}${e.daysLeft !== undefined ? ` (${e.daysLeft} days)` : ''}${e.reason ? `: ${e.reason}` : ''}`),
   });
   const c = proxy.certificates();
@@ -478,6 +483,7 @@ const cmdProxy = async (argv) => {
   out(`  Browser certificate: ${c.browserTrusted === 'issued' ? `trusted, ${c.browserTrustedDaysLeft} days left, renewed automatically` : 'self-signed (browsers will warn; add --acme --agree-tos or --cert/--key)'}`);
   out(`  Post-quantum certificate: ${c.postQuantum === 'issued' ? `ML-DSA-65, ${c.postQuantumDaysLeft} days left` : c.postQuantum === 'none' ? 'none' : 'ML-DSA-65, self-signed (add --pq-network or --pq-cert/--pq-key)'}`);
   if (proxy.ports.admin) out(`  Live numbers: http://127.0.0.1:${proxy.ports.admin}/stats`);
+  if (watcher) out(`  Canaries: watching for ${watcher.count} in every request`);
   onStop(proxy.close);
   return forever();
 };
@@ -514,6 +520,81 @@ const cmdDrop = async (argv) => {
     return v.json ? json(done) : out(`Saved ${done.file} (${done.size} bytes)`);
   }
   return fail('usage', 'slpq drop serve     |     slpq drop send <file> --relay <address>     |     slpq drop receive <link>');
+};
+
+// ---- canaries ---------------------------------------------------------------
+
+const canaryDir = (given) => given || process.env.SLPQ_CANARY || join(client.homeDir(), 'canary');
+const hitLine = (h) => `${h.at.slice(0, 19).replace('T', ' ')}  ${h.name}  ${h.how}${h.agent ? ` by "${h.agent}"` : ''}  from ${h.address}  ${h.method} ${h.path}${h.via === 'proxy' ? '  (seen by the proxy)' : ''}`;
+/** A watcher that tells the terminal about each hit and sends the alerts the store names, signed with your key. */
+const canaryWatch = (dir, keyFile, via) => {
+  const store = loadCanaries(dir);
+  const alert = store.alert ?? [];
+  const identity = existsSync(keyPath(keyFile)) ? myKey(keyFile) : null;
+  if (alert.length && !identity) fail('no_key', 'Alerts are signed with your key, and there is none yet. Run: slpq key new');
+  const watcher = canaryWatcher({ dir, identity, alert, onHit: (h) => note(`[canary] ${hitLine(h)}`), onEvent: (e) => note(`[canary] ${e.type}${e.target ? ` ${e.target}` : ''}: ${e.reason}`) });
+  return { ...watcher, check: (request) => watcher.check({ ...request, via }), count: store.canaries.length, alert, base: store.base };
+};
+
+const cmdCanary = async (argv) => {
+  const { values: v, positionals: [sub, a, ...more] } = args(argv, { dir: { type: 'string' }, kind: { type: 'string' }, base: { type: 'string' }, port: { type: 'string' }, host: { type: 'string' }, 'behind-proxy': { type: 'boolean' }, key: { type: 'string' }, none: { type: 'boolean' }, last: { type: 'string' } });
+  const dir = canaryDir(v.dir);
+  const planted = (c, base) => `${plantText(c, base).split('\n').map((l) => `  ${l}`).join('\n')}`;
+  switch (sub) {
+    case 'new': {
+      const c = newCanary(dir, { name: a ?? fail('usage', 'slpq canary new <name> [--kind link|key|agent] [--base https://<your listener>]'), kind: v.kind ?? 'link', base: v.base });
+      if (v.json) return json(c);
+      out(`Created the canary "${c.name}" (${c.kind}). Plant this where nobody has a reason to ${c.kind === 'key' ? 'use' : c.kind === 'agent' ? 'act on' : 'follow'} it:`);
+      out();
+      out(planted(c, loadCanaries(dir).base));
+      out();
+      return note(c.kind === 'agent' ? 'Put it where only an intruder\'s agent would read it: an internal page, a repository, a configuration file. Not on a public page, where a visitor\'s own assistant may read it too.' : c.kind === 'key' ? 'The names are examples: use ones that fit the file you put it in. It fires when the key reaches your listener, or your own application behind `slpq proxy serve --canary`.' : 'It fires when anything requests it.');
+    }
+    case 'list': {
+      const store = loadCanaries(dir);
+      if (v.json) return json({ base: store.base, alert: store.alert ?? [], canaries: store.canaries.map(({ name, kind, created }) => ({ name, kind, created })) });
+      if (!store.canaries.length) return out('No canaries yet. Make one: slpq canary new <name> --base https://<your listener>');
+      for (const c of store.canaries) out(`${c.name.padEnd(28)} ${c.kind.padEnd(6)} since ${c.created.slice(0, 10)}`);
+      return note(`Listener: ${store.base}. Alerts: ${(store.alert ?? []).join(', ') || 'none (slpq canary alert <address>)'}.`);
+    }
+    case 'show': {
+      const store = loadCanaries(dir);
+      const c = store.canaries.find((x) => x.name === a) ?? fail('not_found', `No canary called ${a ?? ''}`);
+      return v.json ? json({ ...c, plant: plantText(c, store.base) }) : out(plantText(c, store.base));
+    }
+    case 'rm':
+      removeCanary(dir, a ?? fail('usage', 'slpq canary rm <name>'));
+      return note(`Removed ${a}. Remove what you planted too, or it will go on being touched without telling you.`);
+    case 'alert': {
+      const targets = v.none ? [] : [a, ...more].filter(Boolean);
+      if (!v.none && !targets.length) fail('usage', 'slpq canary alert <address> [more]     |     slpq canary alert --none');
+      setAlerts(dir, targets);
+      return note(targets.length ? `Each hit is now posted to ${targets.join(', ')}, signed with your key (check it with: slpq webhook verify). Restart the listener to apply.` : 'No alerts will be sent. Hits are still recorded.');
+    }
+    case 'serve': {
+      const watcher = canaryWatch(dir, v.key, 'listener');
+      const r = await canaryServe({ dir, port: Number(v.port ?? 8460), host: v.host ?? '127.0.0.1', behindProxy: v['behind-proxy'], watcher });
+      out(`Listening on ${v.host ?? '127.0.0.1'}:${r.port} for ${watcher.count} ${watcher.count === 1 ? 'canary' : 'canaries'}. Every request gets the same answer, so a visitor learns nothing.`);
+      out(`  Reach it from outside at ${watcher.base ?? '(no address yet: slpq canary new <name> --base https://<address>)'}, behind TLS.`);
+      out(`  Alerts: ${watcher.alert.join(', ') || 'none. Hits are recorded; read them with: slpq canary hits'}`);
+      onStop(r.close);
+      return forever();
+    }
+    case 'hits': {
+      const { hits, intact } = readHits(dir);
+      const shown = v.last ? hits.slice(-Number(v.last)) : hits;
+      if (v.json) json({ intact, hits: shown });
+      else if (!shown.length) out('No canary has been touched.');
+      else for (const h of shown) out(hitLine(h));
+      if (!intact) {
+        note('Warning: the log is not whole. A line was changed or removed after it was written.');
+        process.exitCode = 2;
+      }
+      return undefined;
+    }
+    default:
+      return fail('usage', 'slpq canary new <name> [--kind link|key|agent]     |     slpq canary serve     |     slpq canary hits     |     slpq canary list');
+  }
 };
 
 // ---- running a validator ----------------------------------------------------
@@ -602,6 +683,10 @@ Protect things
   slpq identity new <name> --org O     identities for servers and AI agents
   slpq ca init --org O                 your own post-quantum authority
 
+Know when someone is inside
+  slpq canary new <name> --kind agent  tripwires for intruders and for automated agents
+  slpq canary serve | hits | list
+
 Every command takes --help. Most take --json. Docs: ${SITE}/quantum`;
 
 const USAGE = {
@@ -623,16 +708,17 @@ const USAGE = {
   ca: ['slpq ca init --org <organisation> [--name NAME] [--dir DIR]', 'slpq ca issue <name> [more names] [--out DIR] [--days N | --hours N]'],
   identity: ['slpq identity new <name> --org <organisation> [--hours 24] [--out DIR]', 'slpq identity verify <identity.json> [--ca ca.pem]'],
   tunnel: ['slpq tunnel expose <host:port> [--listen 0.0.0.0:7443] [--advertise <public host>]', 'slpq tunnel connect <connection id> [--local 127.0.0.1:3306]'],
-  proxy: ['slpq proxy serve --domain example.com --upstream localhost:3000', 'Browser certificate:      --acme --agree-tos [--email you@example.com] [--staging]   or   --cert FILE --key FILE', 'Post-quantum certificate: --pq-network   or   --pq-cert FILE --pq-key FILE   or   --no-pq-cert', 'Policy:                   --require-pq (refuse classical clients)   --allow-tls12', 'Ports:                    --listen 0.0.0.0:443  --http 0.0.0.0:80|off  --admin 127.0.0.1:9440|off  --state DIR'],
+  proxy: ['slpq proxy serve --domain example.com --upstream localhost:3000', 'Browser certificate:      --acme --agree-tos [--email you@example.com] [--staging]   or   --cert FILE --key FILE', 'Post-quantum certificate: --pq-network   or   --pq-cert FILE --pq-key FILE   or   --no-pq-cert', 'Policy:                   --require-pq (refuse classical clients)   --allow-tls12', 'Ports:                    --listen 0.0.0.0:443  --http 0.0.0.0:80|off  --admin 127.0.0.1:9440|off  --state DIR', 'Canaries:                 --canary [--canary-dir DIR]   watch every request for your canaries (slpq canary)'],
   mesh: ['slpq mesh run <config.json>', 'slpq mesh kubernetes        print a sidecar container for a pod'],
+  canary: ['slpq canary new <name> [--kind link|key|agent] [--base https://<your listener>]     make a canary and print what to plant', 'slpq canary list | show <name> | rm <name>', 'slpq canary alert <address> [more] | --none     where hits are posted, as signed webhooks', 'slpq canary serve [--port 8460] [--host 127.0.0.1] [--behind-proxy] [--key FILE]', 'slpq canary hits [--last N] [--json]            exit code 2 when the log was altered', 'Folder: --dir DIR (or SLPQ_CANARY), by default the canary folder beside your key'],
   drop: ['slpq drop serve [--dir DIR] [--port 8450] [--host 127.0.0.1] [--max-mb 2048] [--behind-proxy]', 'slpq drop send <file> --relay <address> [--to <public key>]... [--hours 24] [--downloads 1]', 'slpq drop receive <link> [--out DIR] [--key FILE]'],
   validator: ['slpq validator init --name NAME --operator "<organisation>" --url https://<address> [--dir DIR]', 'slpq validator serve [--dir DIR] [--manifest FILE] [--port 8440] [--host 127.0.0.1]', 'slpq validator revoke --cert <certificate file> [--dir DIR]'],
   devnet: ['slpq devnet [--dir DIR] [--count 3] [--challenge-port 5002]      a whole test network on this machine'],
 };
 
-const COMMANDS = { init: cmdInit, key: cmdKey, network: cmdNetwork, issue: cmdIssue, renew: cmdRenew, revoke: cmdRevoke, certs: cmdCerts, verify: cmdVerify, check: cmdCheck, seal: cmdSeal, audit: cmdAudit, sign: cmdSign, backup: cmdBackup, webhook: cmdWebhook, vault: cmdVault, ca: cmdCa, identity: cmdIdentity, tunnel: cmdTunnel, proxy: cmdProxy, mesh: cmdMesh, drop: cmdDrop, validator: cmdValidator, devnet: cmdDevnet };
+const COMMANDS = { init: cmdInit, key: cmdKey, network: cmdNetwork, issue: cmdIssue, renew: cmdRenew, revoke: cmdRevoke, certs: cmdCerts, verify: cmdVerify, check: cmdCheck, seal: cmdSeal, audit: cmdAudit, sign: cmdSign, backup: cmdBackup, webhook: cmdWebhook, vault: cmdVault, ca: cmdCa, identity: cmdIdentity, tunnel: cmdTunnel, proxy: cmdProxy, mesh: cmdMesh, drop: cmdDrop, canary: cmdCanary, validator: cmdValidator, devnet: cmdDevnet };
 const TLS_COMMANDS = ['proxy', 'tunnel', 'mesh', 'verify', 'check', 'seal', 'audit', 'devnet'];
-const ALIASES = { slproxy: 'proxy', sltunnel: 'tunnel', slbackup: 'backup', slsign: 'sign', slvault: 'vault', slwebhook: 'webhook', slmesh: 'mesh', sldrop: 'drop', slaudit: 'audit', slidentity: 'identity', slcheck: 'check' };
+const ALIASES = { slproxy: 'proxy', sltunnel: 'tunnel', slbackup: 'backup', slsign: 'sign', slvault: 'vault', slwebhook: 'webhook', slmesh: 'mesh', sldrop: 'drop', slaudit: 'audit', slidentity: 'identity', slcheck: 'check', slcanary: 'canary' };
 
 export const main = async (argv, invokedAs = 'slpq') => {
   const alias = ALIASES[basename(invokedAs).replace(/\.(mjs|js|cmd|exe|ps1)$/i, '')];

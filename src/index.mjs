@@ -18,6 +18,7 @@ export * as mesh from './mesh.mjs';
 export * as proxy from './proxy.mjs';
 export * as drop from './drop.mjs';
 export * as audit from './audit.mjs';
+export * as canary from './canary.mjs';
 export { SlpqError } from './bytes.mjs';
 
 import { identityFromSeed, keyFromPem, loadKey, loadPublic, newSeed } from './keys.mjs';
